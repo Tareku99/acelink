@@ -98,7 +98,7 @@ To reach the UI from another computer on your local network, set `ACELINK_BIND_A
 
 ### Published GHCR image
 
-The production image is `ghcr.io/tareku99/acelink:latest`. Pushes to `main` update the `main` and `latest` tags; version tags also publish a matching tag and `latest`. Beta builds are published as `beta` and `beta-<12-character-commit>`. The `beta` tag may change with each beta release. Set `ACELINK_IMAGE=ghcr.io/tareku99/acelink:beta` in `.env` to try it. The image targets `linux/amd64`.
+The production image is `ghcr.io/tareku99/acelink:latest`. When production publishing is enabled, pushes to `main` that change Docker inputs update the `main` and `latest` tags. Inputs include root Python files, `requirements.txt`, `webui/`, `Dockerfile` and `.dockerignore`, excluding Markdown. Version tags publish the matching tag and leave `latest` unchanged. Beta builds are published as `beta` and `beta-<12-character-commit>`. The `beta` tag may change with each beta release. Set `ACELINK_IMAGE=ghcr.io/tareku99/acelink:beta` in `.env` to try it. The image targets `linux/amd64`.
 
 ## Native install scripts
 

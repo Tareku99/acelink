@@ -5,6 +5,8 @@ on:
   pull_request:
   push:
     branches: [main]
+    # PRs already validate workflow and test changes. Keep them out of the production queue.
+    paths-ignore: ['**.md', 'docs/**', '.github/**', 'tests/**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -20,56 +22,105 @@ jobs:
     name: test
     runs-on: ubuntu-24.04
     outputs:
-      source_sha: ${{ steps.source.outputs.source-sha }}
+      source_sha: ${{ github.sha }}
+      docs: ${{ steps.scope.outputs.docs }}
+      image_changed: ${{ steps.image.outputs.changed }}
     steps:
       - name: Check out application source
-        id: source
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         uses: Tareku99/.github/.github/actions/checkout-source@834d5e004418607c8a3578f38b4ae3027d55ceef
 
+      - name: Check out branch history for change detection
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Keep the required test check on documentation PRs. Count both sides of renames.
+      - name: Check pull request inputs
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files=$(git diff --no-renames --name-only "$BASE...$HEAD_SHA" -- . ':!*.md' ':!docs/**')
+          if [[ -z "$files" ]]; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "Documentation only. Skipping application checks." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Keep this list aligned with COPY instructions in the Dockerfile.
+      - name: Detect production image inputs
+        id: image
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            files=$(git diff --no-renames --name-only "$BEFORE" HEAD -- Dockerfile .dockerignore ':(glob)*.py' requirements.txt webui/ ':!*.md')
+            if [[ -n "$files" ]]; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Set up Python
+        if: steps.scope.outputs.docs != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install dependencies
+        if: steps.scope.outputs.docs != 'true'
         run: python -m pip install -r requirements.txt
 
       - name: Validate Compose configuration
+        if: steps.scope.outputs.docs != 'true'
         env:
           ACELINK_DEVICE: /dev/ttyACM0
           ACELINK_DEVICE_GID: "20"
         run: docker compose config --quiet
 
       - name: Run tests
+        if: steps.scope.outputs.docs != 'true'
         id: test
         run: python -m unittest discover -s tests
 
       - name: Add test summary
-        if: always()
+        if: always() && steps.scope.outputs.docs != 'true'
         uses: Tareku99/.github/.github/actions/ci-summary@834d5e004418607c8a3578f38b4ae3027d55ceef
         with:
           test-outcome: ${{ steps.test.outcome }}
-          source-sha: ${{ steps.source.outputs.source-sha }}
+          source-sha: ${{ github.sha }}
           source-ref: ${{ github.head_ref || github.ref_name }}
 
+  # A skipped reusable workflow can omit the required nested check.
+  # Keep its exact status name and use the same pinned build action.
   build:
-    name: build
+    name: build / build
     needs: test
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    uses: Tareku99/.github/.github/workflows/docker-build.yml@834d5e004418607c8a3578f38b4ae3027d55ceef
-    with:
-      image: ghcr.io/tareku99/acelink
-      source_image: local-build:ci-${{ github.run_id }}-${{ github.run_attempt }}
-      smoke_test_script: tests/smoke_container.sh
+    if: github.event_name == 'pull_request' && needs.test.outputs.docs != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: Tareku99/.github/.github/actions/docker-release@04dd88f13b5c0b4a07d66ddd6da00522509abb52
+        with:
+          image: ghcr.io/tareku99/acelink
+          source_image: local-build:ci-${{ github.run_id }}-${{ github.run_attempt }}
+          smoke_test_script: tests/smoke_container.sh
+          publish: "false"
 
   publish:
     name: publish
     needs: test
     if: >-
       (github.event_name == 'workflow_dispatch' && vars.ACELINK_BETA_PUBLISH_ENABLED == 'true') ||
-      (github.event_name == 'push' && vars.ACELINK_PRODUCTION_PUBLISH_ENABLED == 'true')
+      ((github.event_name == 'push' && (github.ref_type == 'tag' || needs.test.outputs.image_changed == 'true')) && vars.ACELINK_PRODUCTION_PUBLISH_ENABLED == 'true')
     permissions:
       contents: read
       packages: write
@@ -85,7 +136,7 @@ jobs:
   summary:
     name: Workflow summary
     needs: [test, build, publish]
-    if: always()
+    if: always() && needs.test.outputs.docs != 'true'
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
